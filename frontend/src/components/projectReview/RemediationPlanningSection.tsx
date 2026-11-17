@@ -8,11 +8,16 @@ import {
   selectPreferredPlan,
   separateFindingFromCluster,
   compareRemediationPlans,
+  listRemediationWorkflowApprovals,
+  initializeWorkflowTransaction,
+  listWorkflowTransactions,
   RemediationHypothesis,
   FindingCluster,
   RemediationPlan,
   PlanComparisonMatrix,
   RemediationWorkflowSummary,
+  WorkflowApproval,
+  WorkflowTransaction,
 } from '../../api/remediationApi'
 
 interface RemediationPlanningSectionProps {
@@ -34,6 +39,10 @@ export const RemediationPlanningSection: React.FC<RemediationPlanningSectionProp
   const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
+  const [approvals, setApprovals] = useState<WorkflowApproval[]>([])
+  const [transactions, setTransactions] = useState<WorkflowTransaction[]>([])
+  const [initTxnLoading, setInitTxnLoading] = useState<boolean>(false)
+  const [initTxnResult, setInitTxnResult] = useState<any | null>(null)
 
   // Separation modal state
   const [separatingClusterId, setSeparatingClusterId] = useState<string | null>(null)
@@ -75,8 +84,10 @@ export const RemediationPlanningSection: React.FC<RemediationPlanningSectionProp
       fetchInvestigationDetails(projectId, selectedWorkflowId),
       fetchRemediationPlans(projectId, selectedWorkflowId),
       compareRemediationPlans(projectId, selectedWorkflowId),
+      listRemediationWorkflowApprovals(projectId, selectedWorkflowId),
+      listWorkflowTransactions(projectId, selectedWorkflowId),
     ])
-      .then(([invResult, plansResult, compResult]) => {
+      .then(([invResult, plansResult, compResult, appResult, txnResult]) => {
         if (cancelled) return
         if (invResult.status === 'fulfilled') {
           setHypotheses(invResult.value.hypotheses || [])
@@ -94,6 +105,12 @@ export const RemediationPlanningSection: React.FC<RemediationPlanningSectionProp
         }
         if (compResult.status === 'fulfilled') {
           setComparison(compResult.value)
+        }
+        if (appResult.status === 'fulfilled') {
+          setApprovals(appResult.value || [])
+        }
+        if (txnResult.status === 'fulfilled') {
+          setTransactions(txnResult.value || [])
         }
       })
       .finally(() => {
@@ -181,6 +198,25 @@ export const RemediationPlanningSection: React.FC<RemediationPlanningSectionProp
       setError(err instanceof Error ? err.message : 'Failed to separate finding')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleInitializeTransaction = async (approvalId: string) => {
+    if (!selectedWorkflowId || !approvalId) return
+    setInitTxnLoading(true)
+    setError(null)
+    try {
+      const res = await initializeWorkflowTransaction(projectId, selectedWorkflowId, approvalId)
+      setInitTxnResult(res)
+      setSuccessMsg(`Transaction initialized and staged successfully (ID: ${res.transaction_id.slice(0, 8)}...)`)
+      const updatedTxns = await listWorkflowTransactions(projectId, selectedWorkflowId)
+      setTransactions(updatedTxns)
+      const updatedApps = await listRemediationWorkflowApprovals(projectId, selectedWorkflowId)
+      setApprovals(updatedApps)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Transaction initialization failed')
+    } finally {
+      setInitTxnLoading(false)
     }
   }
 
@@ -585,6 +621,101 @@ export const RemediationPlanningSection: React.FC<RemediationPlanningSectionProp
                   <p style={{ fontSize: '0.75rem', color: '#dc2626', fontWeight: 600, marginTop: '6px' }}>
                     * Strict Safety Guard: This patch candidate is UNVERIFIED and has NOT been executed or applied. Autonomous application is disabled.
                   </p>
+                </div>
+
+                {/* PHASE 5.4.2 APPROVAL-BOUND TRANSACTION GOVERNANCE */}
+                <div style={{ marginTop: '20px', padding: '16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                  <h5 style={{ fontSize: '0.95rem', fontWeight: 700, margin: '0 0 8px 0', color: '#1e293b' }}>
+                    Phase 5.4.2: Approval-Bound Transaction Staging
+                  </h5>
+                  <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '0 0 12px 0' }}>
+                    Transitions approved candidate into durable filesystem backups and staged replacement files in <code>.apex_backup/transactions/</code>. Real file swaps remain strictly locked.
+                  </p>
+
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {(() => {
+                      const approved = approvals.find((a) => a.state === 'APPROVED' && !a.is_expired)
+                      if (!approved) {
+                        return (
+                          <span style={{ fontSize: '0.8rem', color: '#64748b', fontStyle: 'italic' }}>
+                            (Transaction initialization requires an active human approval in APPROVED state)
+                          </span>
+                        )
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleInitializeTransaction(approved.approval_id)}
+                          disabled={initTxnLoading}
+                          style={{
+                            padding: '8px 16px',
+                            borderRadius: '6px',
+                            background: '#0d9488',
+                            color: '#fff',
+                            border: 'none',
+                            fontWeight: 600,
+                            fontSize: '0.82rem',
+                            cursor: initTxnLoading ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {initTxnLoading ? 'Staging Transaction...' : `Initialize Staged Transaction (${approved.approval_id.slice(0, 8)}...)`}
+                        </button>
+                      )
+                    })()}
+
+                    <button
+                      type="button"
+                      disabled
+                      title="Autonomous execution is strictly forbidden in Phase 5.4.2 — Real file swaps are deferred to Phase 5.4.3+"
+                      style={{
+                        padding: '8px 16px',
+                        borderRadius: '6px',
+                        background: '#f1f5f9',
+                        color: '#94a3b8',
+                        border: '1px solid #cbd5e1',
+                        cursor: 'not-allowed',
+                        fontWeight: 600,
+                        fontSize: '0.82rem',
+                      }}
+                    >
+                      Apply Patch (Locked for Phase 5.4.3+)
+                    </button>
+                  </div>
+
+                  {initTxnResult && (
+                    <div
+                      style={{
+                        background: '#ecfdf5',
+                        border: '1px solid #a7f3d0',
+                        borderRadius: '6px',
+                        padding: '12px',
+                        fontSize: '0.82rem',
+                        color: '#065f46',
+                        marginTop: '12px',
+                      }}
+                    >
+                      <strong>Durable Transaction Initialized:</strong> {initTxnResult.transaction_id}
+                      <br />
+                      <strong>State:</strong> {initTxnResult.state} | <strong>Staged Files:</strong> {initTxnResult.files_count}
+                      <br />
+                      <span style={{ fontSize: '0.78rem', color: '#047857' }}>
+                        Pre-modification backups preserved in .apex_backup; host repository files unswapped.
+                      </span>
+                    </div>
+                  )}
+
+                  {transactions.length > 0 && (
+                    <div style={{ marginTop: '14px' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#475569' }}>Durable Workflow Transactions:</span>
+                      <ul style={{ margin: '6px 0 0 0', paddingLeft: '20px', fontSize: '0.8rem', color: '#334155' }}>
+                        {transactions.map((t) => (
+                          <li key={t.transaction_id}>
+                            <code>{t.transaction_id.slice(0, 16)}...</code> — State: <strong>{t.state}</strong> ({t.files_count} files staged)
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

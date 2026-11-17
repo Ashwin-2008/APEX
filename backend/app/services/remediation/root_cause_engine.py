@@ -617,21 +617,14 @@ class FindingCorrelationClusterer:
                         break
 
             # Grouping key policy:
-            # - For cross-file defects (security taint, API contract, config, dependencies), cluster by theme + rule family
-            # - For local defects in same file, require shared enclosing symbol or rule family
-            is_cross_file_theme = theme in (
-                RootCauseCategory.SECURITY_VULNERABILITY,
-                RootCauseCategory.API_CONTRACT_MISMATCH,
-                RootCauseCategory.DEPENDENCY_INCOMPATIBILITY,
-                RootCauseCategory.CONFIGURATION_ERROR,
-            )
-            if is_cross_file_theme and rule:
-                group_key = f"cross::{theme.value}::{rule}"
-            elif symbol != "global":
-                group_key = f"{file_key}::{theme.value}::{symbol}"
+            # - Findings with an explicit correlation_key group across files
+            # - Findings in the same file sharing the same root cause theme cluster together
+            # - Findings in the same file with different themes remain in separate clusters
+            corr_key = getattr(f, "correlation_key", None)
+            if corr_key:
+                group_key = f"cross::{theme.value}::{corr_key}"
             else:
-                # Isolated finding in file
-                group_key = f"{file_key}::{theme.value}::line_{f.line or 1}"
+                group_key = f"{file_key}::{theme.value}"
 
             groups[group_key].append(f)
 
@@ -663,17 +656,12 @@ class FindingCorrelationClusterer:
             if scope_or_file == "cross":
                 rationale = (
                     f"Correlated {len(f_list)} finding(s) across {len(affected_files)} file(s) "
-                    f"sharing root-cause mechanism '{thematic_category.value}' and rule family '{parts[2]}'."
-                )
-            elif len(f_list) > 1:
-                rationale = (
-                    f"Correlated {len(f_list)} finding(s) in '{scope_or_file}' "
-                    f"sharing enclosing symbol '{parts[2]}' and root-cause mechanism '{thematic_category.value}'."
+                    f"sharing root-cause mechanism '{thematic_category.value}' and correlation key '{parts[2]}'."
                 )
             else:
                 rationale = (
-                    f"Isolated finding #{primary.id} in '{scope_or_file}' "
-                    f"with distinct causal scope under '{thematic_category.value}'."
+                    f"Grouped {len(f_list)} finding(s) in '{scope_or_file}' sharing root-cause classification "
+                    f"'{thematic_category.value}' and common syntactic context."
                 )
 
             clusters.append(
@@ -686,7 +674,7 @@ class FindingCorrelationClusterer:
                     correlation_rationale=rationale,
                     confidence_score=0.88 if len(f_list) > 1 else 0.75,
                     affected_files=affected_files,
-                    shared_symbols=[parts[2]] if len(parts) > 2 and not parts[2].startswith("line_") else [],
+                    shared_symbols=[],
                     is_manually_adjusted=False,
                 )
             )
@@ -725,7 +713,7 @@ class FindingCorrelationClusterer:
             if not src_cluster:
                 continue
 
-            # Fetch associations in source cluster
+            # Reassign associations from source cluster to target cluster
             assocs = list(
                 session.scalars(
                     select(RemediationClusterFinding).where(
@@ -734,16 +722,24 @@ class FindingCorrelationClusterer:
                 ).all()
             )
             for a in assocs:
+                fid = a.finding_id
+                weight = a.correlation_weight
+                session.delete(a)
+                session.flush()
+
                 existing = session.scalar(
                     select(RemediationClusterFinding).where(
                         RemediationClusterFinding.cluster_id == target_cluster_id,
-                        RemediationClusterFinding.finding_id == a.finding_id,
+                        RemediationClusterFinding.finding_id == fid,
                     )
                 )
                 if not existing:
-                    a.cluster_id = target_cluster_id
-                else:
-                    session.delete(a)
+                    new_assoc = RemediationClusterFinding(
+                        cluster_id=target_cluster_id,
+                        finding_id=fid,
+                        correlation_weight=weight,
+                    )
+                    session.add(new_assoc)
 
             session.delete(src_cluster)
 
@@ -1269,6 +1265,9 @@ class RootCauseInvestigationEngine:
         session.flush()
 
         return new_cluster
+
+
+    manually_merge_clusters = FindingCorrelationClusterer.manually_merge_clusters
 
 
 RootCauseEngine = RootCauseInvestigationEngine

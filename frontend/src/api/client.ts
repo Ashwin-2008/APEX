@@ -3,6 +3,8 @@ export const API_BASE = configuredBase.replace(/\/$/, '')
 
 export const AUTH_TOKEN_KEY = 'apex.auth.token'
 
+const inFlightGetRequests = new Map<string, Promise<unknown>>()
+
 export function getAuthToken(): string | null {
   try {
     return localStorage.getItem(AUTH_TOKEN_KEY)
@@ -45,7 +47,15 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers['Authorization'] = `Bearer ${token}`
   }
 
-  let response: Response
+  const method = (init?.method || 'GET').toUpperCase()
+  const cacheKey = `${method}:${path}:${headers.Authorization || ''}`
+  if (method === 'GET') {
+    const existing = inFlightGetRequests.get(cacheKey)
+    if (existing) return existing as Promise<T>
+  }
+
+  const execute = async (): Promise<T> => {
+    let response: Response
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
@@ -71,5 +81,13 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, response.status, code)
   }
-  return response.json() as Promise<T>
+    return response.json() as Promise<T>
+  }
+
+  const promise = execute()
+  if (method === 'GET') {
+    inFlightGetRequests.set(cacheKey, promise)
+    promise.finally(() => inFlightGetRequests.delete(cacheKey)).catch(() => {})
+  }
+  return promise
 }

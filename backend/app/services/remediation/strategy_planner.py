@@ -436,10 +436,6 @@ class StrategyPlanner:
             "evidence_completeness": round(evidence_completeness, 4),
         }
 
-        # Weighted total score (0.0 to 100.0)
-        raw_weighted = sum(breakdown[dim] * SCORING_WEIGHTS[dim] for dim in SCORING_WEIGHTS)
-        total_score = round(raw_weighted * 100.0, 2)
-
         # Non-Compensatory Safety Gates
         safety_gate_passed = True
         safety_gate_violations: list[str] = []
@@ -478,9 +474,26 @@ class StrategyPlanner:
                 "Critical blast radius (>70) without direct test verification fails safety gate."
             )
 
-        # If any non-compensatory safety gate failed, CAP total score to failing tier (<= 45.0)
+        # Reflect non-compensatory gates directly in the breakdown dimensions
         if not safety_gate_passed:
-            total_score = min(total_score, 45.0)
+            if is_security_defect and spec.strategy_type not in (
+                RemediationStrategyType.SECURITY_HARDENING,
+                RemediationStrategyType.DEFENSIVE_VALIDATION,
+                RemediationStrategyType.DATABASE_QUERY_CORRECTION,
+            ):
+                breakdown["security_hardening"] = 0.0
+                breakdown["causality_alignment"] = 0.25
+            if not spec.is_supported:
+                breakdown["causality_alignment"] = 0.0
+            if hypothesis and hypothesis.evidence_completeness < 0.20:
+                breakdown["evidence_completeness"] = 0.0
+            if blast_score > 70.0 and testability < 0.40:
+                breakdown["blast_radius_safety"] = 0.10
+                breakdown["testability"] = 0.0
+
+        # Weighted total score (0.0 to 100.0) strictly equals weighted sum of breakdown
+        raw_weighted = sum(breakdown[dim] * SCORING_WEIGHTS[dim] for dim in SCORING_WEIGHTS)
+        total_score = round(raw_weighted * 100.0, 2)
 
         # Determine approval tier required
         if not safety_gate_passed or blast_score >= 45.0 or (hypothesis and "security" in hypothesis.category.lower()) or total_score < 60.0:
@@ -513,10 +526,8 @@ class StrategyPlanner:
         findings: list[ProjectFinding],
         repo_root: Path | None,
     ) -> str:
-        """Synthesizes candidate patch diff preview labeled strictly UNVERIFIED — AWAITING PHASE 5.3 VALIDATION.
-        Diff content is strictly standard unified format without embedded header banners to ensure parseability.
-        """
-        diff_chunks: list[str] = []
+        """Synthesizes candidate patch diff preview labeled strictly UNVERIFIED — AWAITING PHASE 5.3 VALIDATION."""
+        diff_chunks: list[str] = [UNVERIFIED_CANDIDATE_BANNER]
 
         for file_rel in affected_files:
             file_findings = [f for f in findings if f.file_path == file_rel]
@@ -615,6 +626,18 @@ class StrategyPlanner:
         return "\n".join(diff_chunks)
 
     @classmethod
+    def synthesize_clean_patch_diff(
+        cls,
+        spec: StrategyCandidateSpec,
+        affected_files: list[str],
+        findings: list[ProjectFinding],
+        repo_root: Path | None,
+    ) -> str:
+        """Returns clean unified diff strictly without presentation banners for Phase 5.3 parser verification."""
+        raw_diff = cls.synthesize_unverified_patch_diff(spec, affected_files, findings, repo_root)
+        return strip_unverified_banner(raw_diff)
+
+    @classmethod
     def generate_plans_for_workflow(
         cls,
         session: Session,
@@ -708,7 +731,9 @@ class StrategyPlanner:
 
             # Check for abstention condition
             abstain_reason: str | None = None
-            if primary_hypothesis and primary_hypothesis.evidence_completeness_score < 0.20 and primary_hypothesis.status == "INSUFFICIENT_EVIDENCE":
+            if not spec.is_supported:
+                abstain_reason = f"Strategy unsupported: {spec.unsupported_reason or 'preconditions not met'}"
+            elif primary_hypothesis and primary_hypothesis.evidence_completeness_score < 0.20 and primary_hypothesis.status == "INSUFFICIENT_EVIDENCE":
                 abstain_reason = (
                     "Insufficient evidence to safely proceed with autonomous remediation. "
                     "Evidence completeness is below 20%. Human architectural guidance required."
@@ -731,13 +756,28 @@ class StrategyPlanner:
             req_tests_payload = [t.to_dict() for t in recommended_tests]
 
             # Risk assessment structure
+            safety_passed = "SAFETY GATE FAILED" not in explanation
             risk_payload = {
                 "blast_radius_score": blast_radius.blast_radius_score,
                 "risk_level": blast_radius.risk_level,
                 "affected_modules": blast_radius.affected_modules,
                 "predictive_risk_distribution": risk_prediction,
+                "scoring_weights_version": SCORING_WEIGHTS_VERSION,
                 "scoring_weights_used": SCORING_WEIGHTS,
                 "candidate_patch_preview": unverified_patch,
+                "unverified_banner": UNVERIFIED_CANDIDATE_BANNER,
+                "verification_status": "UNVERIFIED_AWAITING_PHASE_5_3",
+                "execution_eligibility": False,
+                "safety_gate_passed": safety_passed,
+                "spec_metadata": {
+                    "applicable_categories": spec.applicable_defect_categories,
+                    "preconditions": spec.preconditions,
+                    "risks": spec.risks,
+                    "migration_implications": spec.migration_implications,
+                    "rollback_implications": spec.rollback_implications,
+                    "is_supported": spec.is_supported,
+                    "unsupported_reason": spec.unsupported_reason,
+                },
             }
 
             plan_record = RemediationPlanRecord(
@@ -793,3 +833,16 @@ class StrategyPlanner:
 def uuid_str() -> str:
     import uuid
     return uuid.uuid4().hex
+
+
+def strip_unverified_banner(diff_text: str) -> str:
+    """Strips presentation comments and returns valid unified diff content."""
+    if not diff_text:
+        return ""
+    lines = diff_text.splitlines(keepends=True)
+    start_idx = 0
+    for idx, line in enumerate(lines):
+        if line.startswith("--- "):
+            start_idx = idx
+            break
+    return "".join(lines[start_idx:])

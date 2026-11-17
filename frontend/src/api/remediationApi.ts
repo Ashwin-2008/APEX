@@ -410,6 +410,61 @@ export interface WorkflowApproval {
   decision_rationale: string
   is_valid: boolean
   created_at: string
+  state?: string
+  schema_version?: string
+  clean_diff_hash?: string | null
+  base_source_tree_hash?: string | null
+  affected_files?: string[]
+  verification_id?: string | null
+  verification_outcome?: string | null
+  approval_policy_version?: string
+  approval_context_hash?: string | null
+  required_approval_count?: number
+  approvals_received?: Array<{
+    user_id: number
+    actor: string
+    timestamp: string
+    role?: string
+    rationale?: string
+  }>
+  requested_by?: string | null
+  requested_at?: string | null
+  expires_at?: string | null
+  is_expired?: boolean
+  revoked_at?: string | null
+  revoked_by?: string | null
+  revocation_reason?: string | null
+}
+
+export interface ApprovalProgress {
+  approval_id: string
+  workflow_id: string
+  candidate_id: string
+  state: string
+  required_approval_count: number
+  received_count: number
+  approvals_received: Array<{
+    user_id: number
+    actor: string
+    timestamp: string
+    role?: string
+    rationale?: string
+  }>
+  is_complete: boolean
+  remaining_count: number
+}
+
+export interface ApprovalValidationResult {
+  approval_id: string
+  workflow_id: string
+  candidate_id: string
+  state: string
+  is_valid: boolean
+  approval_context_hash: string
+  errors: string[]
+  expires_at?: string | null
+  required_approval_count: number
+  approvals_received_count: number
 }
 
 export async function createRemediationWorkflow(
@@ -532,6 +587,84 @@ export async function revokeWorkflowApproval(
   )
 }
 
+export async function requestWorkflowApproval(
+  projectId: number | string,
+  workflowId: string,
+  candidateId: string
+): Promise<WorkflowApproval> {
+  return request<WorkflowApproval>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/request`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ candidate_id: candidateId }),
+    }
+  )
+}
+
+export async function getWorkflowApproval(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string
+): Promise<WorkflowApproval> {
+  return request<WorkflowApproval>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/${encodeURIComponent(approvalId)}`
+  )
+}
+
+export async function confirmWorkflowApproval(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string,
+  rationale: string,
+  cleanDiffHash?: string
+): Promise<WorkflowApproval> {
+  return request<WorkflowApproval>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/${encodeURIComponent(approvalId)}/confirm`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ rationale, clean_diff_hash: cleanDiffHash }),
+    }
+  )
+}
+
+export async function rejectWorkflowApproval(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string,
+  rationale: string
+): Promise<WorkflowApproval> {
+  return request<WorkflowApproval>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/${encodeURIComponent(approvalId)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ rationale }),
+    }
+  )
+}
+
+export async function validateWorkflowApproval(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string
+): Promise<ApprovalValidationResult> {
+  return request<ApprovalValidationResult>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/${encodeURIComponent(approvalId)}/validate`,
+    {
+      method: 'POST',
+    }
+  )
+}
+
+export async function getWorkflowApprovalProgress(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string
+): Promise<ApprovalProgress> {
+  return request<ApprovalProgress>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/approvals/${encodeURIComponent(approvalId)}/progress`
+  )
+}
+
 export interface AuditChainVerifyResult {
   workflow_id: string
   is_valid: boolean
@@ -594,6 +727,14 @@ export interface FindingCluster {
 export interface RemediationPlan {
   plan_id: string
   workflow_id: string
+  candidate_id?: string
+  diff_hash?: string
+  base_commit_sha?: string
+  candidate_patch?: {
+    candidate_id: string
+    diff_hash: string
+    base_commit_sha?: string
+  }
   strategy_name: string
   strategy_description?: string
   target_findings: number[]
@@ -623,6 +764,10 @@ export interface RemediationPlan {
   score_breakdown: Record<string, number>
   ranking_explanation?: string
   approval_tier_required: string
+  recommended_approval_tier?: string
+  actual_approval_status?: string
+  execution_eligibility?: boolean
+  candidate_verification_status?: string
   estimated_complexity: string
   is_preferred: boolean
   abstain_reason?: string | null
@@ -755,5 +900,211 @@ export async function compareRemediationPlans(
 ): Promise<PlanComparisonMatrix> {
   return request<PlanComparisonMatrix>(
     `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/plans/compare`
+  )
+}
+
+export async function mergeFindingClusters(
+  projectId: number | string,
+  workflowId: string,
+  targetClusterId: string,
+  sourceClusterIds: string[],
+  reason: string
+): Promise<any> {
+  return request(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/clusters/${encodeURIComponent(targetClusterId)}/merge`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ source_cluster_ids: sourceClusterIds, reason }),
+    }
+  )
+}
+
+// =====================================================================
+// Phase 5.3 Sandboxed Candidate Verification API
+// =====================================================================
+
+export interface StageResultItem {
+  stage: string
+  passed: boolean
+  status: string
+  details: string
+  duration_ms: number
+  warnings?: string[]
+  errors?: string[]
+  metadata?: Record<string, any>
+}
+
+export interface BaselineComparison {
+  baseline_tests_total: number
+  baseline_tests_passed: number
+  baseline_tests_failed: number
+  baseline_failed_tests: string[]
+  candidate_tests_total: number
+  candidate_tests_passed: number
+  candidate_tests_failed: number
+  candidate_failed_tests: string[]
+  pre_existing_failures: string[]
+  newly_introduced_regressions: string[]
+  resolved_failures: string[]
+  is_regression_free: boolean
+}
+
+export interface VerificationDetail {
+  verification_id: string
+  workflow_id: string
+  candidate_id: string
+  candidate_version: number
+  tenant_id: string
+  status: string
+  overall_outcome: string
+  verification_mode: string
+  policy_version: string
+  sandbox_runtime_type: string
+  sandbox_image_digest: string
+  base_commit_sha?: string | null
+  base_source_tree_hash?: string | null
+  candidate_diff_hash?: string | null
+  verifier_versions?: Record<string, string>
+  stages_executed: string[]
+  stage_results: Record<string, StageResultItem>
+  baseline_comparison: BaselineComparison
+  resource_metrics: Record<string, any>
+  regressions_detected: string[]
+  failure_reasons: string[]
+  tests_passed: number
+  tests_failed: number
+  created_at: string
+  completed_at?: string | null
+}
+
+export interface CandidateVerificationHistory {
+  candidate_id: string
+  workflow_id: string
+  verifications_count: number
+  verifications: VerificationDetail[]
+}
+
+export interface SandboxPreflightStatus {
+  is_capable: boolean
+  runtime_type: string
+  runtime_version?: string | null
+  non_root_enforced: boolean
+  network_isolation_enforced: boolean
+  resource_limits_supported: boolean
+  docker_socket_excluded: boolean
+  image_digest?: string | null
+  preflight_error?: string | null
+  checks_passed: string[]
+  checks_failed: string[]
+}
+
+export async function getSandboxPreflight(
+  projectId: number | string
+): Promise<SandboxPreflightStatus> {
+  return request<SandboxPreflightStatus>(
+    `/projects/${projectId}/remediation/sandbox/preflight`
+  )
+}
+
+export async function verifyCandidatePatch(
+  projectId: number | string,
+  workflowId: string,
+  candidateId: string
+): Promise<VerificationDetail> {
+  return request<VerificationDetail>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/candidates/${encodeURIComponent(candidateId)}/verify`,
+    { method: 'POST' }
+  )
+}
+
+export async function getCandidateVerifications(
+  projectId: number | string,
+  workflowId: string,
+  candidateId: string
+): Promise<CandidateVerificationHistory> {
+  return request<CandidateVerificationHistory>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/candidates/${encodeURIComponent(candidateId)}/verifications`
+  )
+}
+
+export async function getLatestCandidateVerification(
+  projectId: number | string,
+  workflowId: string,
+  candidateId: string
+): Promise<VerificationDetail> {
+  return request<VerificationDetail>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/candidates/${encodeURIComponent(candidateId)}/verifications/latest`
+  )
+}
+
+export async function getVerificationDetails(
+  projectId: number | string,
+  workflowId: string,
+  verificationId: string
+): Promise<VerificationDetail> {
+  return request<VerificationDetail>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/verifications/${encodeURIComponent(verificationId)}`
+  )
+}
+
+export async function retryVerification(
+  projectId: number | string,
+  workflowId: string,
+  verificationId: string
+): Promise<VerificationDetail> {
+  return request<VerificationDetail>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/verifications/${encodeURIComponent(verificationId)}/retry`,
+    { method: 'POST' }
+  )
+}
+
+export async function cancelVerification(
+  projectId: number | string,
+  workflowId: string,
+  verificationId: string
+): Promise<{ status: string; workflow_id: string; workflow_state: string }> {
+  return request(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/verifications/${encodeURIComponent(verificationId)}/cancel`,
+    { method: 'POST' }
+  )
+}
+
+export interface WorkflowTransaction {
+  transaction_id: string
+  workflow_id?: string
+  approval_id?: string
+  approval_context_hash?: string
+  candidate_id?: string
+  candidate_version: number
+  clean_diff_hash?: string
+  base_source_tree_hash?: string
+  fencing_token: number
+  worker_instance_id?: string
+  state: string
+  files_count: number
+  manifest?: any
+  created_at?: string
+}
+
+export async function initializeWorkflowTransaction(
+  projectId: number | string,
+  workflowId: string,
+  approvalId: string
+): Promise<any> {
+  return request(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/transactions/initialize`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ approval_id: approvalId })
+    }
+  )
+}
+
+export async function listWorkflowTransactions(
+  projectId: number | string,
+  workflowId: string
+): Promise<WorkflowTransaction[]> {
+  return request<WorkflowTransaction[]>(
+    `/projects/${projectId}/remediation/workflows/${encodeURIComponent(workflowId)}/transactions`
   )
 }

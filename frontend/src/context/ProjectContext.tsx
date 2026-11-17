@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { deleteProject as apiDeleteProject, fetchProjectDetails, fetchUserProjects } from '../api/projectsApi'
 import type { ProjectItem, ProjectReview } from '../types/projectReview'
 import { clearProjectContext as clearStoredProjectContext } from '../utils/projectNotifications'
+import { useAuth } from './AuthContext'
 
 export interface ConnectedProject {
   projectId: number
@@ -31,8 +32,10 @@ interface ProjectContextValue {
 const ProjectContext = createContext<ProjectContextValue | null>(null)
 
 export function ProjectProvider({ children }: { children: ReactNode }) {
+  const { token, loading: authLoading } = useAuth()
   const [projects, setProjects] = useState<ProjectItem[]>([])
   const [loading, setLoading] = useState(false)
+  const switchGeneration = useRef(0)
   const [project, setProject] = useState<ConnectedProject | null>(() => {
     try {
       const raw = localStorage.getItem('mistiq.project.context')
@@ -71,12 +74,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    if (authLoading || !token) {
+      setProjects([])
+      return
+    }
     refreshProjects()
-  }, [])
+  }, [authLoading, token])
 
-  const selectProject = async (projectId: number) => {
+  const selectProject = useCallback(async (projectId: number) => {
+    const generation = ++switchGeneration.current
     try {
       const details = await fetchProjectDetails(projectId)
+      if (generation !== switchGeneration.current) return
       const connected: ConnectedProject = {
         projectId: details.id,
         name: details.name,
@@ -93,9 +102,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       // Trigger a storage event so notifications/subscribers adapt
       window.dispatchEvent(new Event('storage'))
     } catch (err) {
-      console.error('Failed to switch project:', err)
+      if (generation === switchGeneration.current) console.error('Failed to switch project:', err)
     }
-  }
+  }, [])
 
   const connect = (data: ConnectedProject) => {
     setProject(data)

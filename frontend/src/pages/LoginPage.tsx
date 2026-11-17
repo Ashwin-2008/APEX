@@ -200,6 +200,7 @@ export function LoginPage() {
                   <input
                     type="email"
                     required
+                    maxLength={255}
                     value={email}
                     onChange={e => setEmail(e.target.value)}
                     placeholder="engineer@company.com"
@@ -211,6 +212,8 @@ export function LoginPage() {
                   <input
                     type="text"
                     required
+                    minLength={3}
+                    maxLength={50}
                     value={username}
                     onChange={e => setUsername(e.target.value)}
                     placeholder="engineer"
@@ -233,6 +236,8 @@ export function LoginPage() {
                     type="password"
                     required
                     value={password}
+                    minLength={8}
+                    maxLength={128}
                     onChange={e => setPassword(e.target.value)}
                     placeholder="At least 8 characters"
                     className="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"

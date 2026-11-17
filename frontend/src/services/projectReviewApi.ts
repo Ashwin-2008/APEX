@@ -1,19 +1,23 @@
 import type { CodeIntelligencePreview, EvolutionReport, FailureHistoryResponse, ProjectReview, RegistrySummary, RemediationResponse, RequirementReport, ResearchDatasetResponse, ResearchEvaluationResponse, ResearchPrediction, ResearchStatus, ReviewComparison, ReviewHistoryItem, TrajectoryResponse } from '../types/projectReview'
+import { request } from '../api/client'
 const baseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  return request<T>(path.replace(baseUrl, ''), init)
+}
 export async function analyzeProject(projectPath: string): Promise<ProjectReview> {
-  const response = await fetch(`${baseUrl}/project-reviews/analyze`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_path: projectPath }) })
-  const payload: unknown = await response.json().catch(() => null)
-  if (!response.ok) { const detail = typeof payload === 'object' && payload !== null && 'detail' in payload ? String(payload.detail) : `Review failed (${response.status})`; throw new Error(detail) }
+  const payload = await apiRequest<unknown>('/project-reviews/analyze', { method: 'POST', body: JSON.stringify({ project_path: projectPath }) })
   if (!payload || typeof payload !== 'object' || !('events' in payload) || !('summary' in payload)) throw new Error('The reviewer returned an incomplete response.')
   return payload as ProjectReview
 }
-export async function connectProject(sourceType: 'local' | 'github', value: string): Promise<{ analysis: ProjectReview; project_id: number; monitoring_status: string; path: string; branch: string | null; current_commit_sha: string | null }> { const response = await fetch(`${baseUrl}/project-reviews/connect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sourceType === 'local' ? { source_type: sourceType, path: value } : { source_type: sourceType, repository_url: value }) }); const payload: unknown = await response.json().catch(() => null); if (!response.ok) { const detail = typeof payload === 'object' && payload !== null && 'detail' in payload ? String(payload.detail) : 'Unable to connect project.'; throw new Error(detail) } return payload as { analysis: ProjectReview; project_id: number; monitoring_status: string; path: string; branch: string | null; current_commit_sha: string | null } }
-export async function getReviewHistory(projectId: number): Promise<{ project: { id: number; name: string; repository_path: string }; reviews: ReviewHistoryItem[] }> { const response = await fetch(`${baseUrl}/project-reviews/${projectId}/history`); if (!response.ok) throw new Error('Unable to load review history.'); return response.json() }
+export async function connectProject(sourceType: 'local' | 'github', value: string): Promise<{ analysis: ProjectReview; project_id: number; monitoring_status: string; path: string; branch: string | null; current_commit_sha: string | null }> {
+  return apiRequest('/project-reviews/connect', { method: 'POST', body: JSON.stringify(sourceType === 'local' ? { source_type: sourceType, path: value } : { source_type: sourceType, repository_url: value }) })
+}
+export async function getReviewHistory(projectId: number): Promise<{ project: { id: number; name: string; repository_path: string }; reviews: ReviewHistoryItem[] }> { return apiRequest(`/project-reviews/${projectId}/history`) }
 export async function compareReviews(projectId: number): Promise<ReviewComparison> { const response = await fetch(`${baseUrl}/project-reviews/${projectId}/compare`); if (!response.ok) throw new Error('Unable to compare reviews.'); return response.json() }
 export async function getEvolution(projectId: number): Promise<EvolutionReport> { const response = await fetch(`${baseUrl}/project-reviews/${projectId}/evolution`); if (!response.ok) throw new Error('Unable to load evolution.'); return response.json() }
 export async function getRequirements(projectId: number): Promise<RequirementReport> { const response = await fetch(`${baseUrl}/project-reviews/${projectId}/requirements/coverage`); if (!response.ok) throw new Error('Unable to load requirements.'); return response.json() }
 export async function stopMonitoring(projectId: number): Promise<{ project_id: number; monitoring_status: string }> { const response = await fetch(`${baseUrl}/project-reviews/${projectId}/monitoring/stop`, { method: 'POST' }); const payload: unknown = await response.json().catch(() => null); if (!response.ok) { const detail = typeof payload === 'object' && payload !== null && 'detail' in payload ? String(payload.detail) : 'Unable to stop monitoring.'; throw new Error(detail) } return payload as { project_id: number; monitoring_status: string } }
-async function getResearch<T>(endpoint: string, fallback: string): Promise<T> { const response = await fetch(`${baseUrl}/project-reviews/${endpoint}`); const payload: unknown = await response.json().catch(() => null); if (!response.ok) { const detail = typeof payload === 'object' && payload !== null && 'detail' in payload ? String(payload.detail) : fallback; throw new Error(detail) } return payload as T }
+async function getResearch<T>(endpoint: string, _fallback: string): Promise<T> { return apiRequest(`/project-reviews/${endpoint}`) }
 export async function getResearchStatus(): Promise<ResearchStatus> { return getResearch<ResearchStatus>('research/status', 'Unable to load research status.') }
 export async function getResearchDataset(): Promise<ResearchDatasetResponse> { return getResearch<ResearchDatasetResponse>('research/dataset', 'Unable to load the research dataset.') }
 export async function getResearchEvaluation(): Promise<ResearchEvaluationResponse> { return getResearch<ResearchEvaluationResponse>('research/evaluation', 'Unable to run the research evaluation.') }

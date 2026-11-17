@@ -1344,6 +1344,18 @@ class RemediationOrchestrator:
         actor: str = "verification_engine",
         worker_id: str | None = None,
         fencing_token: int | None = None,
+        candidate_version: int = 1,
+        base_commit_sha: str | None = None,
+        candidate_diff_hash: str | None = None,
+        sandbox_image_digest: str | None = None,
+        policy_version: str = "1.0.0",
+        verification_mode: str = "VERIFICATION_INCOMPLETE",
+        base_source_tree_hash: str | None = None,
+        verifier_versions: dict[str, str] | None = None,
+        baseline_comparison: dict[str, Any] | None = None,
+        resource_metrics: dict[str, Any] | None = None,
+        failure_reasons: list[str] | None = None,
+        completed_at: datetime | None = None,
     ) -> RemediationVerificationRecord:
         """Persists a multi-stage verification report for a candidate patch."""
         workflow = session.execute(
@@ -1360,12 +1372,24 @@ class RemediationOrchestrator:
             candidate_id=candidate_id,
             workflow_id=workflow_id,
             tenant_id=tenant_id,
+            candidate_version=candidate_version,
+            base_commit_sha=base_commit_sha,
+            candidate_diff_hash=candidate_diff_hash,
+            sandbox_image_digest=sandbox_image_digest,
+            policy_version=policy_version,
+            verification_mode=verification_mode,
+            base_source_tree_hash=base_source_tree_hash,
+            verifier_versions=verifier_versions or {},
             status=status,
             stages_executed=stages_executed,
             stage_results=stage_results,
+            baseline_comparison=baseline_comparison or {},
+            resource_metrics=resource_metrics or {},
+            failure_reasons=failure_reasons or [],
             regressions_detected=regressions_detected,
             tests_passed=tests_passed,
             tests_failed=tests_failed,
+            completed_at=completed_at or datetime.now(timezone.utc),
         )
         session.add(v_record)
 
@@ -1373,7 +1397,14 @@ class RemediationOrchestrator:
             select(RemediationCandidateRecord).where(RemediationCandidateRecord.candidate_id == candidate_id)
         ).scalar_one_or_none()
         if cand:
-            cand.lifecycle_state = "VERIFIED" if status == "VERIFIED" else "VERIFICATION_FAILED"
+            if status in ("VERIFIED", "VERIFIED_WITH_WARNINGS"):
+                cand.lifecycle_state = "VERIFIED"
+            elif status == "VERIFICATION_INCOMPLETE":
+                cand.lifecycle_state = "VERIFICATION_INCOMPLETE"
+            elif status == "UNSUPPORTED":
+                cand.lifecycle_state = "UNSUPPORTED"
+            else:
+                cand.lifecycle_state = "VERIFICATION_FAILED"
 
         cls._record_audit_event(
             session=session,
@@ -1390,8 +1421,139 @@ class RemediationOrchestrator:
                 "status": status,
                 "tests_passed": tests_passed,
                 "tests_failed": tests_failed,
+                "candidate_version": candidate_version,
             },
         )
+
+        session.flush()
+        return v_record
+
+    @classmethod
+    def execute_candidate_verification(
+        cls,
+        session: Session,
+        workflow_id: str,
+        candidate_id: str,
+        repo_root: Path,
+        actor: str = "verification_runner",
+        worker_id: str | None = None,
+        fencing_token: int | None = None,
+        worker_instance_id: str | None = None,
+        allow_test_mock_if_no_docker: bool = True,
+    ) -> RemediationVerificationRecord:
+        """Executes full 12-stage sandboxed verification pipeline and transitions workflow state."""
+        workflow = session.execute(
+            select(RemediationWorkflowRecord).where(RemediationWorkflowRecord.workflow_id == workflow_id)
+        ).scalar_one_or_none()
+        if not workflow:
+            raise ValueError(f"Workflow '{workflow_id}' not found.")
+
+        cls._verify_worker_guard(workflow, worker_id, fencing_token)
+
+        candidate = session.execute(
+            select(RemediationCandidateRecord).where(
+                RemediationCandidateRecord.candidate_id == candidate_id,
+                RemediationCandidateRecord.workflow_id == workflow_id,
+            )
+        ).scalar_one_or_none()
+        if not candidate:
+            raise ValueError(f"Candidate '{candidate_id}' not found in workflow '{workflow_id}'.")
+
+        # Retrieve plan if associated
+        plan = None
+        if candidate.plan_id:
+            plan = session.execute(
+                select(RemediationPlanRecord).where(RemediationPlanRecord.plan_id == candidate.plan_id)
+            ).scalar_one_or_none()
+
+        # Transition workflow to PATCH_VALIDATING if in PATCH_GENERATED
+        if workflow.state == RemediationWorkflowState.PATCH_GENERATED.value:
+            cls.transition_state(
+                session=session,
+                workflow_id=workflow_id,
+                target_state=RemediationWorkflowState.PATCH_VALIDATING,
+                actor=actor,
+                reason=f"Started multi-stage candidate verification for candidate '{candidate_id}'",
+                worker_id=worker_id,
+                fencing_token=fencing_token,
+                worker_instance_id=worker_instance_id,
+            )
+
+        # Import verification pipeline dynamically to avoid circular dependencies
+        from app.services.remediation.verification_pipeline import CandidateVerificationPipeline, VerificationOutcome
+
+        report = CandidateVerificationPipeline.run_pipeline(
+            candidate=candidate,
+            repo_root=repo_root,
+            workflow=workflow,
+            plan=plan,
+            allow_test_mock_if_no_docker=allow_test_mock_if_no_docker,
+        )
+
+        # Persist verification record
+        v_record = cls.record_verification(
+            session=session,
+            workflow_id=workflow_id,
+            candidate_id=candidate_id,
+            tenant_id=workflow.tenant_id,
+            status=report.overall_outcome.value,
+            stages_executed=report.stages_executed,
+            stage_results=report.stage_results,
+            regressions_detected=report.regressions_detected,
+            tests_passed=report.tests_passed,
+            tests_failed=report.tests_failed,
+            actor=actor,
+            worker_id=worker_id,
+            fencing_token=fencing_token,
+            candidate_version=candidate.candidate_version,
+            base_commit_sha=candidate.base_commit_sha,
+            candidate_diff_hash=candidate.diff_hash,
+            sandbox_image_digest=report.sandbox_image_digest,
+            policy_version=report.policy_version,
+            verification_mode=report.verification_mode.value,
+            base_source_tree_hash=report.base_source_tree_hash,
+            verifier_versions=report.verifier_versions,
+            baseline_comparison=report.baseline_comparison,
+            failure_reasons=report.regressions_detected,
+        )
+
+        # Transition workflow state according to outcome
+        if report.overall_outcome in (VerificationOutcome.VERIFIED, VerificationOutcome.VERIFIED_WITH_WARNINGS):
+            if workflow.state == RemediationWorkflowState.PATCH_VALIDATING.value:
+                cls.transition_state(
+                    session=session,
+                    workflow_id=workflow_id,
+                    target_state=RemediationWorkflowState.PATCH_VERIFIED,
+                    actor=actor,
+                    reason=f"Candidate '{candidate_id}' verified successfully ({report.overall_outcome.value})",
+                    worker_id=worker_id,
+                    fencing_token=fencing_token,
+                    worker_instance_id=worker_instance_id,
+                )
+        elif report.overall_outcome in (VerificationOutcome.VERIFICATION_INCOMPLETE, VerificationOutcome.UNSUPPORTED):
+            if workflow.state == RemediationWorkflowState.PATCH_VALIDATING.value:
+                cls.transition_state(
+                    session=session,
+                    workflow_id=workflow_id,
+                    target_state=RemediationWorkflowState.NEEDS_HUMAN_INTERVENTION,
+                    actor=actor,
+                    reason=f"Candidate verification incomplete or unsupported: {report.overall_outcome.value}",
+                    worker_id=worker_id,
+                    fencing_token=fencing_token,
+                    worker_instance_id=worker_instance_id,
+                )
+        else:  # FAILED
+            if workflow.state == RemediationWorkflowState.PATCH_VALIDATING.value:
+                cls.transition_state(
+                    session=session,
+                    workflow_id=workflow_id,
+                    target_state=RemediationWorkflowState.FAILED,
+                    actor=actor,
+                    reason=f"Candidate verification failed with {len(report.regressions_detected)} detected regressions",
+                    worker_id=worker_id,
+                    fencing_token=fencing_token,
+                    worker_instance_id=worker_instance_id,
+                )
 
         session.flush()
         return v_record
@@ -1511,6 +1673,11 @@ class RemediationOrchestrator:
 
         # 8. Create approval record
         approval_id = f"appr_{uuid.uuid4().hex[:16]}"
+        now = datetime.now(timezone.utc)
+        now_naive = now.replace(tzinfo=None)
+        affected_files = list(candidate.files_manifest.keys()) if isinstance(candidate.files_manifest, dict) else []
+        required_count = 2 if workflow.risk_level == "CRITICAL" else 1
+
         approval = RemediationApprovalRecord(
             approval_id=approval_id,
             workflow_id=workflow_id,
@@ -1527,7 +1694,22 @@ class RemediationOrchestrator:
             risk_classification=workflow.risk_level,
             approval_policy=workflow.approval_policy,
             decision_rationale=decision_rationale,
-            is_valid=True,
+            is_valid=(decision == "APPROVED"),
+            schema_version="2.0",
+            state=("APPROVED" if decision == "APPROVED" else "REJECTED"),
+            clean_diff_hash=patch_content_hash,
+            affected_files=affected_files,
+            approval_policy_version="1.0.0",
+            required_approval_count=required_count,
+            approvals_received=[{
+                "user_id": getattr(approver_user, "id", 1),
+                "actor": approving_actor,
+                "timestamp": now.isoformat(),
+                "role": "admin" if actor_is_admin else "reviewer",
+            }],
+            requested_by=approving_actor,
+            requested_at=now_naive,
+            expires_at=now_naive + timedelta(hours=4),
         )
         session.add(approval)
 
@@ -1606,6 +1788,7 @@ class RemediationOrchestrator:
 
         now = datetime.now(timezone.utc)
         approval.is_valid = False
+        approval.state = "REVOKED"
         approval.revoked_at = now.replace(tzinfo=None)
         approval.revoked_by = actor
         approval.revocation_reason = reason

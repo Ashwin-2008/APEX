@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -312,6 +312,19 @@ class RemediationTransaction(Base):
     journal: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     post_verification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Phase 5.4.2 Approval-Bound Cryptographic & Concurrency Governance
+    approval_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    approval_context_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    workflow_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    candidate_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    candidate_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    clean_diff_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    base_source_tree_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    base_commit_sha: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    worker_instance_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
     project: Mapped[ReviewedProject] = relationship(back_populates="remediation_transactions")
@@ -660,6 +673,31 @@ class RemediationCandidateRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
+    @property
+    def clean_diff(self) -> str:
+        if not self.diff_unified:
+            return ""
+        lines = self.diff_unified.splitlines(keepends=True)
+        start_idx = 0
+        for idx, line in enumerate(lines):
+            if line.startswith("--- "):
+                start_idx = idx
+                break
+        return "".join(lines[start_idx:])
+
+    @property
+    def is_execution_eligible(self) -> bool:
+        return False
+
+    @property
+    def verification_status(self) -> str:
+        if self.verifications:
+            latest = sorted(self.verifications, key=lambda v: v.created_at, reverse=True)[0]
+            return latest.status
+        if self.lifecycle_state == "VERIFIED":
+            return "VERIFIED"
+        return "UNVERIFIED_AWAITING_PHASE_5_3"
+
     workflow: Mapped[RemediationWorkflowRecord] = relationship(back_populates="candidates")
     verifications: Mapped[list["RemediationVerificationRecord"]] = relationship(back_populates="candidate", cascade="all, delete-orphan")
     approvals: Mapped[list["RemediationApprovalRecord"]] = relationship(back_populates="candidate", cascade="all, delete-orphan")
@@ -673,13 +711,25 @@ class RemediationVerificationRecord(Base):
     candidate_id: Mapped[str] = mapped_column(ForeignKey("remediation_candidates.candidate_id", ondelete="CASCADE"), index=True, nullable=False)
     workflow_id: Mapped[str] = mapped_column(ForeignKey("remediation_workflows.workflow_id", ondelete="CASCADE"), index=True, nullable=False)
     tenant_id: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    candidate_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    base_commit_sha: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    candidate_diff_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sandbox_image_digest: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    policy_version: Mapped[str] = mapped_column(String(50), nullable=False, default="1.0.0")
+    verification_mode: Mapped[str] = mapped_column(String(50), nullable=False, default="VERIFICATION_INCOMPLETE")
+    base_source_tree_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verifier_versions: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     stages_executed: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     stage_results: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    baseline_comparison: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    resource_metrics: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    failure_reasons: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     regressions_detected: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     tests_passed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tests_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     candidate: Mapped[RemediationCandidateRecord] = relationship(back_populates="verifications")
 
@@ -708,6 +758,33 @@ class RemediationApprovalRecord(Base):
     revoked_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     revocation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+    # Phase 5.4.1 Cryptographic Binding and Immutable Governance
+    schema_version: Mapped[str] = mapped_column(String(20), nullable=False, default="2.0")
+    state: Mapped[str] = mapped_column(String(40), nullable=False, default="APPROVED")
+    clean_diff_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    base_source_tree_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    affected_files: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    verification_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    verification_outcome: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    verification_policy_version: Mapped[str | None] = mapped_column(String(50), nullable=True, default="1.0.0")
+    approval_policy_version: Mapped[str] = mapped_column(String(50), nullable=False, default="1.0.0")
+    required_approval_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    approvals_received: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    consumed_by_transaction_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    version_id: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    canonical_context_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @property
+    def is_expired(self) -> bool:
+        if self.expires_at is None:
+            return False
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        return self.expires_at < now_naive
 
     workflow: Mapped[RemediationWorkflowRecord] = relationship(back_populates="approvals")
     candidate: Mapped[RemediationCandidateRecord] = relationship(back_populates="approvals")

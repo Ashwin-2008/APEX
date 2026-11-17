@@ -4,6 +4,7 @@ import { fetchNotifications, fetchUnreadCount, markAllNotificationsRead, markNot
 import { useProject } from '../context/ProjectContext'
 import type { NotificationItem } from '../types/projectReview'
 import { BellIcon } from './ui/Icons'
+import { useAuth } from '../context/AuthContext'
 
 export function GlobalNotificationDrawer() {
   const [open, setOpen] = useState(false)
@@ -14,6 +15,7 @@ export function GlobalNotificationDrawer() {
   const drawerRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const { selectProject } = useProject()
+  const { user, loading: authLoading } = useAuth()
 
   const refreshCountsAndNotifs = async () => {
     try {
@@ -32,10 +34,11 @@ export function GlobalNotificationDrawer() {
   }
 
   useEffect(() => {
+    if (authLoading || !user) return
     refreshCountsAndNotifs()
-    const interval = setInterval(refreshCountsAndNotifs, 10000)
+    const interval = setInterval(refreshCountsAndNotifs, 30000)
     return () => clearInterval(interval)
-  }, [open, filterUnread])
+  }, [open, filterUnread, authLoading, user?.id])
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
